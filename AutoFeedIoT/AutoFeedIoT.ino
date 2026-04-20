@@ -705,7 +705,7 @@
 
 /*********** NETWORK ***********/
 #define SERVO_OPEN  30
-#define SERVO_CLOSE 120
+#define SERVO_CLOSE 130
 
 #include <ESP8266WiFi.h>
 #include <ESP8266HTTPClient.h>
@@ -725,6 +725,10 @@ const char* API_BASE         = "http://192.168.145.30:5207";
 #define EP_BARN_FOOD         "/api/Barn/food"
 #define EP_BARN_WATER        "/api/Barn/water"
 #define EP_ERROR_IOT         "/api/ErrorIoT"
+#define EP_BARN_IMAGE        "/api/BarnImage/"
+
+/*********** ESP32-CAM CONFIGURATION ***********/
+const char* ESP32_CAM_IP = "192.168.145.133";  // Update with actual ESP32-CAM IP
 
 int MY_BARN_ID = -1;
 
@@ -815,6 +819,8 @@ bool foodEmptyAlert           = false;
 int feedHours[MAX_SLOTS]     = {};
 int feedMinutes[MAX_SLOTS]   = {};
 float feedAmounts[MAX_SLOTS] = {};
+int feedRuleIds[MAX_SLOTS]   = {};
+int feedSlotIds[MAX_SLOTS]   = {};
 bool fedToday[MAX_SLOTS]     = {};
 int feedSlotCount             = 0;
 int lastDay                   = -1;
@@ -823,11 +829,12 @@ bool scheduleActive           = false;
 
 /*********** FORWARD DECLARATIONS ***********/
 bool hasValidTime();
-void feedBySchedule();
+void feedBySchedule(int ruleId, int slotId);
 void fetchSchedule();
 void startNormalOperation();
 void restoreFedToday();
 void sendAlert(int deviceId, const char* alertType, const char* message, const char* severity);
+void capturePhoto(int ruleId, int slotId);
 
 /*********** GET BARN ID FOR DEVICE ***********/
 int getBarnIdForDevice(int deviceId) {
@@ -1037,6 +1044,8 @@ void fetchSchedule() {
       feedHours[feedSlotCount]   = slot["feedHour"].as<int>();
       feedMinutes[feedSlotCount] = slot["feedMinute"].as<int>();
       feedAmounts[feedSlotCount] = slot["amount"].as<float>();
+      feedRuleIds[feedSlotCount] = rule["ruleId"].as<int>();
+      feedSlotIds[feedSlotCount] = slot["ruleDetailId"].as<int>();
       feedSlotCount++;
     }
   }
@@ -1083,7 +1092,7 @@ void checkFeedSchedule() {
       Serial.printf("Triggering slot %d: %02d:%02d — %.1fg\n",
         i, feedHours[i], feedMinutes[i], feedAmounts[i]);
       manualFoodAmount = (int)feedAmounts[i];
-      feedBySchedule();
+      feedBySchedule(feedRuleIds[i], feedSlotIds[i]);
       fedToday[i]    = true;
       lastFeedMinute = currentTotalMinute;
     }
@@ -1194,7 +1203,7 @@ float getWeight() {
   return weight;
 }
 
-void feedBySchedule() {
+void feedBySchedule(int ruleId, int slotId) {
   if (systemError) {
     Serial.println("BLOCKED: SENSOR ERROR -> FEED STOP");
     myServo.write(SERVO_CLOSE);
@@ -1216,6 +1225,7 @@ void feedBySchedule() {
   }
   myServo.write(SERVO_CLOSE);
   delay(1500);
+  capturePhoto(ruleId, slotId);
 
   float finalWeight = getWeight();
   float added = finalWeight - currentWeight;
@@ -1401,6 +1411,33 @@ void updateSensors() {
       }
     }
   }
+}
+
+/*********** ESP32-CAM CAPTURE ***********/
+void capturePhoto(int ruleId, int slotId) {
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("capturePhoto: WiFi not connected");
+    return;
+  }
+
+  WiFiClient client;
+  HTTPClient http;
+  String desc = "Barn" + String(MY_BARN_ID) + "_Rule" + String(ruleId) + "_Slot" + String(slotId);
+  String url = String("http://") + ESP32_CAM_IP +
+               "/capture?barnId=" + String(MY_BARN_ID) +
+               "&description=" + desc;
+  Serial.print("Requesting capture: "); Serial.println(url);
+
+  if (!http.begin(client, url)) {
+    Serial.println("capturePhoto: http.begin failed");
+    return;
+  }
+
+  http.setTimeout(15000);
+  int code = http.GET();
+  Serial.printf("ESP32-CAM capture+upload: HTTP %d\n", code);
+  http.end();
+  client.stop();
 }
 
 /*********** HELPERS ***********/
